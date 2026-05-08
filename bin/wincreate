@@ -1,0 +1,67 @@
+#!/bin/bash
+
+# --- 核心配置 ---
+WIN_FILTER="Windows_Server-2025-English-Full-Base-*"
+INSTANCE_TYPE="m7i-flex.large"
+SG_NAME="win2025-open-rdp"  # 修改了安全组名称以作区分
+
+echo "🚀 准备部署全网可访问的 Windows Server 2025..."
+
+# 1. 获取最新 2025 AMI
+WIN_AMI=$(aws ec2 describe-images \
+    --owners amazon \
+    --filters "Name=name,Values=$WIN_FILTER" "Name=state,Values=available" \
+    --query "reverse(sort_by(Images, &CreationDate))[0].ImageId" \
+    --output text)
+
+# 2. 自动检索 KeyPair
+KEY_NAME=$(aws ec2 describe-key-pairs --query "KeyPairs[0].KeyName" --output text)
+
+if [ "$KEY_NAME" == "None" ]; then
+    echo "❌ 错误：未发现 KeyPair，请先创建。"
+    exit 1
+fi
+
+# 3. 创建安全组并对全网放行 RDP (0.0.0.0/0)
+echo "🛡️ 配置全放开安全策略..."
+SG_ID=$(aws ec2 describe-security-groups --group-names "$SG_NAME" --query "SecurityGroups[0].GroupId" --output text 2>/dev/null)
+
+if [ -z "$SG_ID" ]; then
+    SG_ID=$(aws ec2 create-security-group \
+        --group-name "$SG_NAME" \
+        --description "Allow RDP from ANYWHERE" \
+        --query "GroupId" --output text)
+    
+    # 修改此处：使用 0.0.0.0/0
+    aws ec2 authorize-security-group-ingress \
+        --group-id "$SG_ID" \
+        --protocol tcp \
+        --port 3389 \
+        --cidr "0.0.0.0/0"
+    echo "✅ 安全组已创建，已放行全网 3389 端口。"
+else
+    echo "ℹ️ 使用现有安全组: $SG_ID"
+fi
+
+# 4. 启动实例
+INSTANCE_ID=$(aws ec2 run-instances \
+    --image-id "$WIN_AMI" \
+    --instance-type "$INSTANCE_TYPE" \
+    --key-name "$KEY_NAME" \
+    --security-group-ids "$SG_ID" \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=Win2025-Public}]" \
+    --query "Instances[0].InstanceId" \
+    --output text)
+
+# 5. 等待并获取 IP
+echo "⏳ 正在等待实例获取公网 IP..."
+aws ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+PUBLIC_IP=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --query "Reservations[0].Instances[0].PublicIpAddress" --output text)
+
+echo "------------------------------------------------"
+echo "🎉 部署成功！"
+echo "🌐 公网 IP: $PUBLIC_IP"
+echo "⚠️  安全警告：当前 RDP 端口已对全网开放，请尽快获取密码并登录修改。"
+echo "🔑 获取密码命令："
+echo "aws ec2 get-password-data --instance-id $INSTANCE_ID --priv-launch-key /path/to/your-key.pem"
+echo "------------------------------------------------"

@@ -1,0 +1,49 @@
+#!/bin/bash
+
+# 样式定义
+BOLD='\033[1m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+echo -e "${BOLD}AWS 实例规格：CPU/内存 (默认 vs 最大) 全景表${NC}"
+echo "--------------------------------------------------------------------------------------------"
+# 表头：架构 | 厂商 | 型号 | CPU(默认/最大) | 内存 GiB(默认/最大) | 主频
+printf "%-8s | %-8s | %-18s | %-10s | %-14s | %-6s\n" "ARCH" "VENDOR" "TYPE" "vCPU(D/M)" "MEM_GiB(D/M)" "CLOCK"
+echo "--------------------------------------------------------------------------------------------"
+
+# 查询字段：架构(a), 厂商(v), 型号(i), 默认vCPU(vc_d), 最大vCPU(vc_max), 默认MiB(m_d), 最大MiB(m_max), 主频(hz)
+aws ec2 describe-instance-types \
+  --query "sort_by(InstanceTypes, &join('_', [ProcessorInfo.SupportedArchitectures[0], ProcessorInfo.Manufacturer, InstanceType]))[].{
+    a: ProcessorInfo.SupportedArchitectures[0],
+    v: ProcessorInfo.Manufacturer,
+    i: InstanceType,
+    vc_d: VCpuInfo.DefaultVCpus,
+    vc_max: VCpuInfo.DefaultVCpus,
+    m_d: MemoryInfo.SizeInMiB,
+    m_max: MemoryInfo.SizeInMiB,
+    hz: ProcessorInfo.SustainedClockSpeedInGhz
+  }" \
+  --output text | while read -r a hz i m_d m_max v vc_d vc_max; do
+
+    # 1. 内存转换并去除小数点 (MiB -> GiB 取整)
+    # 使用 awk 的 int() 函数直接去掉小数点，或者用 printf "%d"
+    mem_d_int=$(awk "BEGIN {printf \"%d\", $m_d/1024}")
+    mem_max_int=$(awk "BEGIN {printf \"%d\", $m_max/1024}")
+    
+    # 2. 处理主频显示
+    [[ "$hz" == "None" || -z "$hz" ]] && display_hz="--" || display_hz="${hz}GHz"
+    
+    # 3. 厂商美化
+    [[ "$v" == "None" ]] && v="AWS"
+
+    # 4. 拼接显示字符串
+    cpu_display="${vc_d}/${vc_max}"
+    mem_display="${mem_d_int}/${mem_max_int}"
+
+    # 5. 打印行
+    printf "%-8s | %-8s | %-18s | %-10s | %-14s | %-6s\n" \
+      "$a" "$v" "$i" "$cpu_display" "$mem_display" "$display_hz"
+
+done | column -t -s '|'
+
+echo "--------------------------------------------------------------------------------------------"

@@ -1,0 +1,104 @@
+#!/bin/bash
+
+# 颜色与格式
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+CYAN='\033[0;36m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+echo -e "${BLUE}====================================================${NC}"
+echo -e "${BLUE}          AWS 网络架构全量审计 (含成本监控)         ${NC}"
+echo -e "          运行时间: $(date +'%Y-%m-%d %H:%M:%S')     "
+echo -e "          当前区域: $(aws configure get region)      "
+echo -e "${BLUE}====================================================${NC}"
+
+# --- STAGE 1: 基础设施层 (VPC & Subnet) ---
+echo -e "\n${YELLOW}[Stage 1: 基础设施层] VPC 与 子网分布${NC}"
+aws ec2 describe-vpcs --query "Vpcs[].{VpcId:VpcId, CIDR:CidrBlock, State:State}" --output table
+aws ec2 describe-subnets --query "Subnets[].{SubnetId:SubnetId, VpcId:VpcId, AZ:AvailabilityZone, CIDR:CidrBlock}" --output table
+
+# --- STAGE 2: 流量出口审计 (NAT Gateway) ---
+echo -e "\n${YELLOW}[Stage 2: 出口网关审计] NAT Gateways (高额固定费率项)${NC}"
+# NAT 网关即使没流量，每小时也要约 $0.045，一个月约 $32
+nat_data=$(aws ec2 describe-nat-gateways --query "NatGateways[].{Id:NatGatewayId, Vpc:VpcId, Subnet:SubnetId, IP:NatGatewayAddresses[0].PublicIp, State:State}" --output json)
+if [ "$nat_data" == "[]" ]; then
+    echo -e "${GREEN}未发现 NAT 网关 (节省了潜在的固定开支)${NC}"
+else
+    echo "$nat_data" | jq -r 'printf "%-25s | %-15s | %-15s | %-10s\n", "NAT Gateway ID", "VPC ID", "Public IP", "State"'
+    echo "----------------------------------------------------------------------"
+    echo "$nat_data" | jq -r '.[] | "\(printf("%-25s", .Id)) | \(printf("%-15s", .Vpc)) | \(printf("%-15s", .IP)) | \(.State)"'
+fi
+
+# --- STAGE 3: 流量分发审计 (Load Balancers) ---
+echo -e "\n${YELLOW}[Stage 3: 负载均衡审计] ELB (ALB/NLB)${NC}"
+# 检查负载均衡及其后端状态
+elb_data=$(aws elbv2 describe-load-balancers --query "LoadBalancers[].{Name:LoadBalancerName, DNS:DNSName, Type:Type, Scheme:Scheme, Vpc:VpcId, State:State.Code}" --output json)
+if [ "$elb_data" == "[]" ]; then
+    echo -e "${GREEN}未发现负载均衡器 (ELB)${NC}"
+else
+    echo "$elb_data" | jq -r '.[] | "Name: \(.Name) (\(.Type))\n  DNS: \(.DNS)\n  Scheme: \(.Scheme) | VPC: \(.Vpc) | State: \(.State)\n"'
+fi
+
+# --- STAGE 4: 路由逻辑详情 ---
+echo -e "\n${YELLOW}[Stage 4: 路由逻辑层] 详细路由条目审计${NC}"
+aws ec2 describe-route-tables --query "RouteTables[].{RTB:RouteTableId, Vpc:VpcId, Routes:Routes}" --output json | \
+jq -c '.[]' | while read -r rtb_entry; do
+    rtb_id=$(echo "$rtb_entry" | jq -r '.RTB')
+    vpc_id=$(echo "$rtb_entry" | jq -r '.Vpc')
+    echo -e "\nRouteTable: ${GREEN}$rtb_id${NC} (VPC: $vpc_id)"
+    echo "----------------------------------------------------------------------"
+    printf "%-25s | %-20s | %-15s\n" "Destination" "Target" "State"
+    echo "----------------------------------------------------------------------"
+    echo "$rtb_entry" | jq -c '.Routes[]' | while read -r route; do
+        dest=$(echo "$route" | jq -r '.DestinationCidrBlock // .DestinationIpv6CidrBlock // "PrefixList"')
+        target=$(echo "$route" | jq -r '.GatewayId // .NatGatewayId // .TransitGatewayId // .InstanceId // .VpcPeeringConnectionId // .NetworkInterfaceId // "Local"')
+        state=$(echo "$route" | jq -r '.State')
+        printf "%-25s | %-20s | %-15s\n" "$dest" "$target" "$state"
+    done
+done
+
+# --- STAGE 5: 弹性 IP 审计 ---
+echo -e "\n${YELLOW}[Stage 5: 外部入口审计] EIP 资产状态${NC}"
+printf "%-15s | %-20s | %-15s\n" "Public IP" "Allocation ID" "Attachment"
+echo "----------------------------------------------------------------------"
+aws ec2 describe-addresses --query "Addresses[].{IP:PublicIp, Aid:AllocationId, Iid:InstanceId}" --output json | \
+jq -c '.[]' | while read -r eip; do
+    ip=$(echo "$eip" | jq -r '.IP')
+    aid=$(echo "$eip" | jq -r '.Aid')
+    iid=$(echo "$eip" | jq -r '.Iid')
+    if [ "$iid" == "null" ]; then
+        printf "${RED}%-15s | %-20s | %s${NC}\n" "$ip" "$aid" "[UNUSED - CHARGING]"
+    else
+        printf "${GREEN}%-15s${NC} | %-20s | %-15s\n" "$ip" "$aid" "$iid"
+    fi
+done
+
+# --- STAGE 6: 安全规则审计 ---
+echo -e "\n${YELLOW}[Stage 6: 安全审计] 安全组入站/出站规则详情${NC}"
+aws ec2 describe-security-groups --query "SecurityGroups[].{ID:GroupId, Name:GroupName, In:IpPermissions, Out:IpPermissionsEgress}" --output json | \
+jq -c '.[]' | while read -r sg; do
+    sg_id=$(echo "$sg" | jq -r '.ID')
+    sg_name=$(echo "$sg" | jq -r '.Name')
+    echo -e "\nSG: ${GREEN}$sg_id${NC} (Name: $sg_name)"
+    echo "  [INBOUND RULES]:"
+    echo "$sg" | jq -c '.In[]' 2>/dev/null | while read -r rule; do
+        proto=$(echo "$rule" | jq -r '.IpProtocol')
+        from=$(echo "$rule" | jq -r '.FromPort // "All"')
+        to=$(echo "$rule" | jq -r '.ToPort // "All"')
+        src=$(echo "$rule" | jq -r '.IpRanges[].CidrIp // .UserIdGroupPairs[].GroupId // "Everything"' | tr '\n' ',' | sed 's/,$//')
+        echo "    - $proto | Port: $from-$to | Source: $src"
+    done || echo "    - (None)"
+    echo "  [OUTBOUND RULES]:"
+    echo "$sg" | jq -c '.Out[]' 2>/dev/null | while read -r rule; do
+        proto=$(echo "$rule" | jq -r '.IpProtocol')
+        from=$(echo "$rule" | jq -r '.FromPort // "All"')
+        to=$(echo "$rule" | jq -r '.ToPort // "All"')
+        dst=$(echo "$rule" | jq -r '.IpRanges[].CidrIp // .UserIdGroupPairs[].GroupId // "Everything"' | tr '\n' ',' | sed 's/,$//')
+        echo "    - $proto | Port: $from-$to | Dest: $dst"
+    done || echo "    - (None)"
+done
+
+echo -e "\n${BLUE}====================================================${NC}"
+echo -e "全量网络逻辑审计完成。"

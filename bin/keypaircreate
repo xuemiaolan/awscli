@@ -1,0 +1,39 @@
+#!/bin/bash
+
+# 获取当前 region
+REGION=$(aws configure get region)
+
+if [ -z "$REGION" ]; then
+    echo "❌ 未检测到默认 region，请先运行： aws configure"
+    exit 1
+fi
+
+echo "当前区域: $REGION"
+
+# 检查是否已有 keypair
+KEY_COUNT=$(aws ec2 describe-key-pairs --region "$REGION" --query "length(KeyPairs)" --output text)
+
+if [ "$KEY_COUNT" -gt 0 ]; then
+    echo "✔ 当前区域已有 $KEY_COUNT 个 keypair，无需创建"
+    exit 0
+fi
+
+# 生成 keypair 名称
+KEY_NAME="${REGION}_key"
+OUTPUT_DIR="$HOME/.aws"
+OUTPUT_FILE="${OUTPUT_DIR}/${KEY_NAME}.pem"
+
+mkdir -p "$OUTPUT_DIR"
+
+echo "⚠ 未检测到 keypair，正在创建: $KEY_NAME"
+
+aws ec2 create-key-pair \
+    --region "$REGION" \
+    --key-name "$KEY_NAME" \
+    --query "KeyMaterial" \
+    --output text > "$OUTPUT_FILE"
+
+chmod 400 "$OUTPUT_FILE"
+
+echo "🎉 KeyPair 创建成功：$OUTPUT_FILE"
+

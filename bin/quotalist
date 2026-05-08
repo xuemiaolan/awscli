@@ -1,0 +1,38 @@
+#!/bin/bash
+# 自动巡检 EC2 核心配额脚本
+
+# 定义需要检测的指标 (Code:名称)
+declare -A quotas=(
+    ["L-1216C47A"]="Running On-Demand Standard vCPUs (A,C,D,H,I,M,R,T,Z)"
+    ["L-34B43A08"]="Spot Instance Standard vCPUs"
+    ["L-0263D0A3"]="Elastic IPs (EIP) Count"
+    ["L-A2478D36"]="Transit Gateways per Account"
+    ["L-F678F1CE"]="VPCs per Region"
+    ["L-B665C33B"]="Total AMIs Allowed"
+)
+
+echo "--------------------------------------------------------------------------------"
+printf "| %-12s | %-50s | %-10s |\n" "Code" "Quota Name" "Value"
+echo "--------------------------------------------------------------------------------"
+
+for code in "${!quotas[@]}"; do
+    # 获取配额值
+    value=$(aws service-quotas get-service-quota \
+        --service-code ec2 \
+        --quota-code "$code" \
+        --query "Quota.Value" \
+        --output text 2>/dev/null)
+    
+    # 如果 ec2 查不到，尝试从 vpc 服务查 (VPC 数量在某些 Region 归属于 vpc 服务)
+    if [ -z "$value" ] || [ "$value" == "None" ]; then
+        value=$(aws service-quotas get-service-quota \
+            --service-code vpc \
+            --quota-code "$code" \
+            --query "Quota.Value" \
+            --output text 2>/dev/null)
+    fi
+
+    printf "| %-12s | %-50s | %-10s |\n" "$code" "${quotas[$code]}" "$value"
+done
+
+echo "--------------------------------------------------------------------------------"

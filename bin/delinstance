@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+
+# ================================
+# EC2 Instance Termination Script
+# ================================
+
+INSTANCE_ID="$1"
+REGION="${AWS_REGION:-$(aws configure get region)}"
+
+if [[ -z "$INSTANCE_ID" ]]; then
+    echo "用法: $0 <instance-id>"
+    exit 1
+fi
+
+if [[ -z "$REGION" ]]; then
+    echo "未检测到 AWS 区域，请先执行: aws configure set region <region>"
+    exit 1
+fi
+
+echo "当前区域: $REGION"
+echo "检查实例 $INSTANCE_ID 是否存在..."
+
+# 查询实例状态
+STATE=$(aws ec2 describe-instances \
+    --instance-ids "$INSTANCE_ID" \
+    --region "$REGION" \
+    --query "Reservations[0].Instances[0].State.Name" \
+    --output text 2>/dev/null)
+
+if [[ $? -ne 0 || "$STATE" == "None" ]]; then
+    echo "实例不存在或无法访问: $INSTANCE_ID"
+    exit 1
+fi
+
+echo "实例当前状态: $STATE"
+
+# 如果已经 terminated
+if [[ "$STATE" == "terminated" ]]; then
+    echo "实例已终止，无需重复操作"
+    exit 0
+fi
+
+# 二次确认
+read -p "确认要删除实例 $INSTANCE_ID 吗？(yes/no): " CONFIRM
+if [[ "$CONFIRM" != "yes" ]]; then
+    echo "已取消"
+    exit 0
+fi
+
+echo "正在终止实例..."
+
+aws ec2 terminate-instances \
+    --instance-ids "$INSTANCE_ID" \
+    --region "$REGION" \
+    --output table
+
+echo "删除命令已发送，可用以下命令查看状态："
+echo "aws ec2 describe-instances --instance-ids $INSTANCE_ID --region $REGION --query \"Reservations[0].Instances[0].State.Name\" --output text"
+

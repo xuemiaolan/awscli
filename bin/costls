@@ -1,0 +1,10 @@
+START_DATE=$(date -u -d "6 months ago" +%Y-%m-01 2>/dev/null || date -u -v-6m +%Y-%m-01)
+END_DATE=$(date -u +%Y-%m-%d)
+
+aws ce get-cost-and-usage \
+    --time-period Start=$START_DATE,End=$END_DATE \
+    --granularity MONTHLY \
+    --metrics "UnblendedCost" \
+    --group-by Type=DIMENSION,Key=RECORD_TYPE \
+    --query "ResultsByTime[*].{Month: TimePeriod.Start, Groups: Groups[*].{Type: Keys[0], Amount: Metrics.UnblendedCost.Amount}}" \
+    --output table

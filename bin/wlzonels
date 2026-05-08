@@ -1,0 +1,25 @@
+# 获取所有 Region 列表
+REGIONS=$(aws ec2 describe-regions --all-regions --query "Regions[].RegionName" --output text)
+
+# 打印表头
+printf "%-15s %-25s %-35s %-30s %s\n" "REGION" "GROUP_NAME" "OPERATOR" "ZONE_NAME" "STATUS"
+echo "------------------------------------------------------------------------------------------------------------------------------------------------------"
+
+for reg in $REGIONS; do
+    # 使用管道符 | 作为分隔符，防止空格导致错位
+    aws ec2 describe-availability-zones \
+        --region $reg \
+        --all-availability-zones \
+        --filters Name=zone-type,Values=wavelength-zone \
+        --query "AvailabilityZones[*].[RegionName, GroupName, GroupLongName, ZoneName, OptInStatus]" \
+        --output text 2>/dev/null | while read -r r gname glong_part1 glong_part2 glong_part3 zone status_val; do
+            
+            # 由于文本输出中 GroupLongName 的空格不固定，我们通过重定向查询确保准确性
+            # 这里改用更健壮的字段提取方式
+            aws ec2 describe-availability-zones --region $reg --all-availability-zones --filters Name=zone-type,Values=wavelength-zone \
+            --query "AvailabilityZones[*].[RegionName, GroupName, GroupLongName, ZoneName, OptInStatus]" --output text 2>/dev/null | while IFS=$'\t' read -r r gname glong zone status; do
+                printf "%-15s %-25s %-35s %-30s %s\n" "$r" "$gname" "$glong" "$zone" "$status"
+            done
+            break # 跳出内层循环防止重复打印
+        done
+done

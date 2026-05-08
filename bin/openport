@@ -1,0 +1,46 @@
+#!/bin/bash
+
+# 用法: openport 22/tcp
+# 自动解析端口和协议，并对默认安全组开放入站规则
+
+if [ -z "$1" ]; then
+  echo "用法: openport <port>/<protocol>"
+  echo "示例: openport 22/tcp"
+  exit 1
+fi
+
+# 解析参数
+INPUT=$1
+PORT=$(echo $INPUT | cut -d'/' -f1)
+PROTO=$(echo $INPUT | cut -d'/' -f2)
+
+if [ -z "$PORT" ] || [ -z "$PROTO" ]; then
+  echo "格式错误，应为: <port>/<protocol> 例如 22/tcp"
+  exit 1
+fi
+
+echo "解析结果: 端口=$PORT 协议=$PROTO"
+
+# 获取默认 VPC 的默认安全组
+SG_ID=$(aws ec2 describe-security-groups \
+  --filters Name=group-name,Values=default \
+  --query "SecurityGroups[0].GroupId" \
+  --output text)
+
+if [ -z "$SG_ID" ] || [ "$SG_ID" == "None" ]; then
+  echo "未找到默认安全组"
+  exit 1
+fi
+
+echo "默认安全组: $SG_ID"
+
+# 添加规则
+echo "正在开放端口 $PORT/$PROTO ..."
+aws ec2 authorize-security-group-ingress \
+  --group-id "$SG_ID" \
+  --protocol "$PROTO" \
+  --port "$PORT" \
+  --cidr 0.0.0.0/0
+
+echo "已成功开放 $PORT/$PROTO 入站规则"
+

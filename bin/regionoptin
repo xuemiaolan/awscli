@@ -1,0 +1,60 @@
+#!/bin/bash
+
+# 1. 获取所有未启用的 Region 及其国家名称
+echo "正在扫描未启用的 Region，请稍候..."
+# 格式: RegionName (Country)
+RAW_DATA=$(aws ec2 describe-regions --all-regions --region us-east-1 \
+  --query "Regions[?OptInStatus=='not-opted-in'].{ID:RegionName, Geo:Geography[0].Name}" \
+  --output text)
+
+# 检查是否有待开启的 Region
+if [[ -z "$RAW_DATA" ]]; then
+    echo "------------------------------------------------"
+    echo "🎉 所有 Region 都已启用，没有需要操作的项目。"
+    echo "------------------------------------------------"
+    exit 0
+fi
+
+# 2. 构建菜单选项
+# 将数据转换为数组，方便 select 命令使用
+options=()
+while IFS=$'\t' read -r geo id; do
+    options+=("$id ($geo)")
+done <<< "$RAW_DATA"
+options+=("退出脚本")
+
+# 3. 交互式选择界面
+echo "================================================"
+echo "         AWS REGION 启用助手 (Opt-in)"
+echo "================================================"
+echo "请选择要启用的 Region 序号:"
+
+PS3="请输入编号 [1-${#options[@]}]: "
+select opt in "${options[@]}"; do
+    if [[ "$opt" == "退出脚本" ]]; then
+        echo "操作已取消。"
+        break
+    elif [[ -n "$opt" ]]; then
+        # 提取 Region ID (括号前的部分)
+        target_region=$(echo "$opt" | awk '{print $1}')
+        
+        echo -e "\n------------------------------------------------"
+        echo -e "🚀 正在尝试启用: \033[1;32m$target_region\033[0m"
+        echo "------------------------------------------------"
+        
+        # 执行启用命令
+        # 注意: 启用大区通常使用 account enable-region
+        aws account enable-region --region-name "$target_region"
+        
+        if [[ $? -eq 0 ]]; then
+            echo -e "\n✅ 启用请求已提交！"
+            echo "💡 提示：Region 开启通常需要 5-15 分钟生效。"
+            echo "您可以稍后使用我们的巡检脚本查看进度。"
+        else
+            echo -e "\n❌ 启用失败，请检查您的 IAM 权限。"
+        fi
+        break
+    else
+        echo "无效的选择，请重新输入。"
+    fi
+done

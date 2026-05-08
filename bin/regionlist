@@ -1,0 +1,73 @@
+#!/bin/bash
+
+# 1. 使用固定的输出格式（Region, Status, Country）
+# 我们强制 AWS CLI 输出 text，但字段间用特定的 Tab 字符隔离
+RAW_DATA=$(aws ec2 describe-regions --all-regions --region us-east-1 \
+  --query "Regions[].{ID:RegionName, ST:OptInStatus, Geo:Geography[0].Name}" \
+  --output text)
+
+# 2. 统计与列表处理 (使用 Tab 作为唯一分隔符 IFS=$'\t')
+ENABLED_LIST=""
+DISABLED_LIST=""
+ENABLED_CNT=0
+DISABLED_CNT=0
+TOTAL=0
+
+while IFS=$'\t' read -r geo id st; do
+    [[ -z "$id" ]] && continue
+    ((TOTAL++))
+    
+    # 格式化显示：国家(RegionID)
+    entry="$geo($id)"
+    
+    if [[ "$st" == "not-opted-in" ]]; then
+        DISABLED_LIST+="$entry"$'\n'
+        ((DISABLED_CNT++))
+    else
+        ENABLED_LIST+="$entry"$'\n'
+        ((ENABLED_CNT++))
+    fi
+done <<< "$RAW_DATA"
+
+# 3. 计算进度条
+PERC=$(( ENABLED_CNT * 100 / TOTAL ))
+BAR_FILLED=$(( PERC / 5 ))
+BAR_EMPTY=$(( 20 - BAR_FILLED ))
+
+# 4. 颜色定义
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+# 5. 打印界面
+echo -e "${BOLD}======================================================${NC}"
+echo -e "${BOLD}   AWS GLOBAL INFRASTRUCTURE REGION CHECK${NC}"
+echo -e "${BOLD}======================================================${NC}"
+
+printf "   Status: ["
+printf "${GREEN}"
+for ((i=0; i<BAR_FILLED; i++)); do printf "■"; done
+printf "${NC}"
+for ((i=0; i<BAR_EMPTY; i++)); do printf " "; done
+printf "] %d%%\n" "$PERC"
+
+echo -e "   Total Regions: ${BOLD}$TOTAL${NC}"
+echo -e "   Enabled:       ${GREEN}${BOLD}$ENABLED_CNT${NC}  |  Disabled: ${RED}${BOLD}$DISABLED_CNT${NC}"
+echo -e "${BOLD}------------------------------------------------------${NC}"
+
+echo -e "${GREEN}${BOLD}✔ ENABLED REGIONS (Country)${NC}"
+if [[ $ENABLED_CNT -gt 0 ]]; then
+    echo "$ENABLED_LIST" | sed '/^$/d' | sort | sed 's/ /_/g' | column -c 100 | sed 's/_/ /g; s/^/  /'
+else
+    echo "  (None)"
+fi
+
+echo ""
+echo -e "${RED}${BOLD}✘ DISABLED REGIONS (Country)${NC}"
+if [[ $DISABLED_CNT -gt 0 ]]; then
+    echo "$DISABLED_LIST" | sed '/^$/d' | sort | sed 's/ /_/g' | column -c 100 | sed 's/_/ /g; s/^/  /'
+else
+    echo "  (None)"
+fi
+echo -e "${BOLD}------------------------------------------------------${NC}"
