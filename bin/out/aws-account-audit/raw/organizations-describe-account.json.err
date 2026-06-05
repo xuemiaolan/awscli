@@ -1,2 +1,0 @@
-
-aws: [ERROR]: An error occurred (AWSOrganizationsNotInUseException) when calling the DescribeAccount operation: Your account is not a member of an organization.

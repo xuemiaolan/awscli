@@ -1,6 +1,0 @@
-
-aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetAccountInformation operation: User: arn:aws:iam::688600819520:root is not authorized to perform: account:GetAccountInformation
-
-Additional error details:
-errorType: AccessDeniedException
-message: User: arn:aws:iam::688600819520:root is not authorized to perform: account:GetAccountInformation
