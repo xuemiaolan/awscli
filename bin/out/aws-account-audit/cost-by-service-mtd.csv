@@ -1,0 +1,9 @@
+Service,Amount,Currency
+"AWS Data Transfer","-0.0000019409","USD"
+"AWS Glue","0","USD"
+"EC2 - Other","0.0000018667","USD"
+"Amazon Elastic Compute Cloud - Compute","0","USD"
+"Amazon Simple Storage Service","0","USD"
+"Amazon Virtual Private Cloud","0","USD"
+"AmazonCloudWatch","0","USD"
+"Tax","0","USD"

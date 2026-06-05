@@ -1,0 +1,66 @@
+AWS Account Audit
+=================
+
+Generated:
+  2026-05-17T05:26:08Z
+
+AWS CLI:
+  Profile: default/current
+  Region:  us-east-1
+
+Identity:
+  Account ID:    688600819520
+  Caller ARN:    arn:aws:iam::688600819520:root
+  User ID:       688600819520
+  Identity type: root
+  Session name:  N/A
+
+Account:
+  Account info API ok: false
+  Account name:        N/A
+  Account state:       N/A
+  Created date:        N/A
+  Age days:            N/A
+  IAM alias:           N/A
+
+Free Tier / account type inference:
+  Inference: free_tier_usage_visible_but_account_age_unknown
+  Reason:    Free Tier API returned usage data, but account creation date could not be confirmed.
+  12-month estimate: unknown
+
+Organization:
+  Organizations API ok: false
+  Org role:             unknown
+  Org ID:               N/A
+  Management account:   N/A
+  Management email:     N/A
+  Joined method:        N/A
+  Joined timestamp:     N/A
+
+Billing:
+  Billing views API ok:       true
+  Billing view types:         PRIMARY
+  Primary billing view ARN:   arn:aws:billing::688600819520:billingview/primary
+  Cost Explorer API ok:       true
+  Month-to-date period:       2026-05-01 to 2026-05-18
+  Month-to-date cost:         -0.0000000742 USD
+  Month-to-date Credit lines: -6.1508155797 USD
+
+Free Tier API:
+  Free Tier API ok:       true
+  Free Tier item count:   2
+  Near/over limit count:  0
+  Max percent used:       0.0031000000000000003
+
+Files:
+  JSON report:          ./out/aws-account-audit/account-audit.json
+  Text report:          ./out/aws-account-audit/account-audit.txt
+  Cost by service CSV:  ./out/aws-account-audit/cost-by-service-mtd.csv
+  Free Tier CSV:        ./out/aws-account-audit/free-tier-usage.csv
+  Raw responses:        ./out/aws-account-audit/raw
+
+Important limitations:
+  - AWS does not expose a single official CLI field named account_type=Free/PayGo.
+  - 12-month Free Tier eligibility is inferred from account creation date when available.
+  - Cost Explorer can show applied Credit charge lines, but this script cannot guarantee remaining unused credit balance.
+  - Some APIs require billing/account permissions and might fail under IAM/SSO roles without those permissions.
