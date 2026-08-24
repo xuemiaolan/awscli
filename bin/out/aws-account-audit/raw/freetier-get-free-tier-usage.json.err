@@ -1,0 +1,46 @@
+Traceback (most recent call last):
+  File "PyInstaller/hooks/rthooks/pyi_rth_setuptools.py", line 36, in <module>
+  File "PyInstaller/hooks/rthooks/pyi_rth_setuptools.py", line 31, in _pyi_rthook
+  File "PyInstaller/hooks/rthooks/pyi_rth_setuptools.py", line 19, in _install_setuptools_distutils_hack
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 384, in exec_module
+  File "setuptools/__init__.py", line 22, in <module>
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 384, in exec_module
+  File "_distutils_hack/override.py", line 1, in <module>
+  File "_distutils_hack/__init__.py", line 89, in do_override
+  File "_distutils_hack/__init__.py", line 75, in ensure_local_distutils
+  File "importlib/__init__.py", line 88, in import_module
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 384, in exec_module
+  File "setuptools/_distutils/core.py", line 16, in <module>
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 384, in exec_module
+  File "setuptools/_distutils/cmd.py", line 9, in <module>
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 384, in exec_module
+  File "logging/__init__.py", line 444, in <module>
+  File "logging/__init__.py", line 449, in PercentStyle
+  File "re/__init__.py", line 289, in compile
+  File "re/__init__.py", line 350, in _compile
+  File "re/_compiler.py", line 752, in compile
+  File "re/_compiler.py", line 585, in _code
+  File "re/_compiler.py", line 117, in _compile
+  File "re/_compiler.py", line 126, in _compile
+  File "re/_compiler.py", line 174, in _compile
+  File "re/_compiler.py", line 109, in _compile
+  File "re/_compiler.py", line 86, in _compile
+  File "re/_compiler.py", line 309, in _optimize_charset
+KeyboardInterrupt
+[PYI-3684648:ERROR] Failed to execute script 'pyi_rth_setuptools' due to unhandled exception!

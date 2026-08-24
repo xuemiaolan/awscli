@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "PyInstaller/hooks/rthooks/pyi_rth_inspect.py", line 52, in <module>
+  File "PyInstaller/hooks/rthooks/pyi_rth_inspect.py", line 14, in _pyi_rthook
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 384, in exec_module
+  File "inspect.py", line 146, in <module>
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "PyInstaller/loader/pyimod02_importers.py", line 373, in exec_module
+  File "PyInstaller/loader/pyimod02_importers.py", line 452, in get_code
+  File "PyInstaller/loader/pyimod01_archive.py", line 129, in extract
+KeyboardInterrupt
+[PYI-3684647:ERROR] Failed to execute script 'pyi_rth_inspect' due to unhandled exception!

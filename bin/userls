@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+
+# AWS 账户、计费、Credit 与 Free Tier 综合巡检
+# 用法：
+#   ./aws-account-billing-report.sh
+#   ./aws-account-billing-report.sh --profile my-profile
+
+set -uo pipefail
+
+PROFILE=""
+if [[ "${1:-}" == "--profile" ]]; then
+  [[ -n "${2:-}" ]] || { echo "错误：--profile 后需要配置名称" >&2; exit 2; }
+  PROFILE="$2"
+elif [[ $# -gt 0 ]]; then
+  echo "用法：$0 [--profile PROFILE]" >&2
+  exit 2
+fi
+
+for command_name in aws jq; do
+  command -v "$command_name" >/dev/null 2>&1 || {
+    echo "错误：缺少命令 $command_name" >&2
+    exit 1
+  }
+done
+
+AWS_ARGS=(--no-cli-pager)
+[[ -n "$PROFILE" ]] && AWS_ARGS+=(--profile "$PROFILE")
+BILLING_REGION="us-east-1"
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+
+line() { printf '%s\n' '--------------------------------------------------------------------------------'; }
+section() { printf '\n'; line; printf '%s\n' "$1"; line; }
+aws_try() {
+  local output_file="$1" error_file="$2"
+  shift 2
+  aws "$@" "${AWS_ARGS[@]}" >"$output_file" 2>"$error_file"
+}
+reason() {
+  local error_file="$1"
+  if grep -qi 'AccessDenied\|UnauthorizedOperation' "$error_file"; then
+    printf '无权限'
+  elif grep -qi 'SubscriptionRequired' "$error_file"; then
+    printf '未订阅'
+  elif grep -qi 'InvalidChoice\|Invalid choice\|Unknown options' "$error_file"; then
+    printf '当前 AWS CLI 版本不支持该命令'
+  else
+    tr '\n' ' ' <"$error_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//' | cut -c1-180
+  fi
+}
+money() { jq -r 'tonumber | (. * 1000000 | round / 1000000) | tostring'; }
+
+section "1. 当前调用身份"
+if ! aws_try "$TMP_DIR/identity.json" "$TMP_DIR/identity.err" sts get-caller-identity --output json; then
+  echo "无法调用 STS：$(reason "$TMP_DIR/identity.err")" >&2
+  exit 1
+fi
+
+ACCOUNT_ID=$(jq -r '.Account' "$TMP_DIR/identity.json")
+ARN=$(jq -r '.Arn' "$TMP_DIR/identity.json")
+USER_ID=$(jq -r '.UserId' "$TMP_DIR/identity.json")
+case "$ARN" in
+  *:root) IDENTITY_TYPE="Root 凭证" ;;
+  *:user/*) IDENTITY_TYPE="IAM 用户" ;;
+  *:assumed-role/*) IDENTITY_TYPE="Assumed Role / 临时会话" ;;
+  *:federated-user/*) IDENTITY_TYPE="Federated User" ;;
+  *) IDENTITY_TYPE="其他身份" ;;
+esac
+printf '%-18s %s\n' "Account ID:" "$ACCOUNT_ID"
+printf '%-18s %s\n' "ARN:" "$ARN"
+printf '%-18s %s\n' "User ID:" "$USER_ID"
+printf '%-18s %s\n' "身份类型:" "$IDENTITY_TYPE"
+printf '%-18s %s\n' "CLI Profile:" "${PROFILE:-默认凭证链}"
+
+section "2. 账户注册信息"
+if aws_try "$TMP_DIR/account.json" "$TMP_DIR/account.err" account get-account-information \
+  --region "$BILLING_REGION" --output json; then
+  jq -r '["账户名称", (.AccountName // "-"), "创建时间", (.AccountCreatedDate // "-"), "账户状态", (.AccountState // "-")] | @tsv' \
+    "$TMP_DIR/account.json" | awk -F '\t' '{printf "%-18s %s\n%-18s %s\n%-18s %s\n", $1 ":", $2, $3 ":", $4, $5 ":", $6}'
+else
+  echo "账户名称/创建时间/状态：无法查询（$(reason "$TMP_DIR/account.err")）"
+fi
+
+# 账户邮箱属于 Organizations 管理权限范围；普通成员账户通常无法读取。
+if aws_try "$TMP_DIR/org-account.json" "$TMP_DIR/org-account.err" organizations describe-account \
+  --account-id "$ACCOUNT_ID" --region "$BILLING_REGION" --output json; then
+  printf '%-18s %s\n' "注册邮箱:" "$(jq -r '.Account.Email // "-"' "$TMP_DIR/org-account.json")"
+  printf '%-18s %s\n' "加入组织时间:" "$(jq -r '.Account.JoinedTimestamp // "-"' "$TMP_DIR/org-account.json")"
+else
+  echo "注册邮箱：AWS 不允许普通账户凭证直接读取；组织管理账户且有权限时才能显示。"
+fi
+
+section "3. 是否为付费用户（按本月账单判断）"
+MONTH_START=$(date -u +%Y-%m-01)
+TOMORROW=$(date -u -d 'tomorrow' +%F 2>/dev/null || date -u -v+1d +%F)
+if aws_try "$TMP_DIR/cost.json" "$TMP_DIR/cost.err" ce get-cost-and-usage \
+  --time-period "Start=$MONTH_START,End=$TOMORROW" \
+  --granularity MONTHLY --metrics UnblendedCost \
+  --group-by Type=DIMENSION,Key=RECORD_TYPE \
+  --region "$BILLING_REGION" --output json; then
+  jq -r '.ResultsByTime[0].Groups[]? | [.Keys[0], .Metrics.UnblendedCost.Amount, .Metrics.UnblendedCost.Unit] | @tsv' \
+    "$TMP_DIR/cost.json" >"$TMP_DIR/cost.tsv"
+  if [[ -s "$TMP_DIR/cost.tsv" ]]; then
+    printf '%-28s %16s %s\n' "账单记录类型" "金额" "币种"
+    while IFS=$'\t' read -r type amount unit; do
+      printf '%-28s %16s %s\n' "$type" "$(printf '%s' "$amount" | money)" "$unit"
+    done <"$TMP_DIR/cost.tsv"
+  else
+    echo "本月暂无账单记录。"
+  fi
+
+  GROSS=$(jq '[.ResultsByTime[0].Groups[]?.Metrics.UnblendedCost.Amount | tonumber | select(. > 0)] | add // 0' "$TMP_DIR/cost.json")
+  NET=$(jq '[.ResultsByTime[0].Groups[]?.Metrics.UnblendedCost.Amount | tonumber] | add // 0' "$TMP_DIR/cost.json")
+  CREDIT_APPLIED=$(jq '[.ResultsByTime[0].Groups[]? | select(.Keys[0] == "Credit") | .Metrics.UnblendedCost.Amount | tonumber] | add // 0 | -.' "$TMP_DIR/cost.json")
+  CURRENCY=$(jq -r '.ResultsByTime[0].Groups[0].Metrics.UnblendedCost.Unit // "USD"' "$TMP_DIR/cost.json")
+  echo
+  printf '%-24s %s %s\n' "本月正向费用合计:" "$(printf '%s' "$GROSS" | money)" "$CURRENCY"
+  printf '%-24s %s %s\n' "本月已抵扣 Credit:" "$(printf '%s' "$CREDIT_APPLIED" | money)" "$CURRENCY"
+  printf '%-24s %s %s\n' "本月估算净额:" "$(printf '%s' "$NET" | money)" "$CURRENCY"
+  # -n 表示不读取标准输入，否则 jq 会一直等待终端输入。
+  if jq -n -e --argjson n "$GROSS" '$n > 0' >/dev/null; then
+    echo "判断：本月已产生付费用量（AWS Pay-as-you-go）。"
+  else
+    echo "判断：本月未检测到正向费用；这不代表账户已关闭计费能力。"
+  fi
+else
+  echo "账单状态无法判断：$(reason "$TMP_DIR/cost.err")"
+fi
+
+section "4. AWS Credit 初始额度与剩余额度"
+ONE_YEAR_AGO=$(date -u -d '1 year ago' +%s 2>/dev/null || date -u -v-1y +%s)
+NOW_EPOCH=$(date -u +%s)
+if aws_try "$TMP_DIR/credits.json" "$TMP_DIR/credits.err" billing get-credits \
+  --account-id "$ACCOUNT_ID" --start-date "$ONE_YEAR_AGO" --end-date "$NOW_EPOCH" \
+  --region "$BILLING_REGION" --output json; then
+  CREDIT_COUNT=$(jq '.credits | length' "$TMP_DIR/credits.json")
+  if [[ "$CREDIT_COUNT" -eq 0 ]]; then
+    echo "过去一年未返回 Credit 记录。"
+  else
+    printf '%-18s %-14s %-12s %14s %14s %14s %s\n' \
+      "Credit ID" "类型" "状态" "初始额度" "当前剩余" "预计剩余" "币种"
+    jq -r '.credits[] | [
+      .creditId, .creditType, .creditStatus,
+      (.initialAmount.amount // 0), (.remainingAmount.amount // 0),
+      (.estimatedAmount.amount // .remainingAmount.amount // 0),
+      (.remainingAmount.currency // .initialAmount.currency // "-")
+    ] | @tsv' "$TMP_DIR/credits.json" |
+      while IFS=$'\t' read -r id type status initial remaining estimated currency; do
+        printf '%-18s %-14s %-12s %14s %14s %14s %s\n' \
+          "$id" "$type" "$status" "$initial" "$remaining" "$estimated" "$currency"
+      done
+    echo
+    jq -r '[.credits[] | {
+      currency: (.remainingAmount.currency // .initialAmount.currency // "UNKNOWN"),
+      initial: (.initialAmount.amount // 0),
+      remaining: (.remainingAmount.amount // 0),
+      estimated: (.estimatedAmount.amount // .remainingAmount.amount // 0)
+    }] | group_by(.currency)[] |
+    "合计（\(.[0].currency)）：初始 \(map(.initial)|add)，当前剩余 \(map(.remaining)|add)，预计剩余 \(map(.estimated)|add)"' \
+      "$TMP_DIR/credits.json"
+  fi
+else
+  echo "Credit 无法查询：$(reason "$TMP_DIR/credits.err")"
+  echo "提示：需要较新的 AWS CLI v2 和 billing:GetCredits 权限。"
+fi
+
+section "5. Free Tier 使用情况（仅显示已有/预计用量）"
+if aws_try "$TMP_DIR/free-tier.json" "$TMP_DIR/free-tier.err" freetier get-free-tier-usage \
+  --region "$BILLING_REGION" --output json; then
+  jq -r '[.freeTierUsages[]? |
+    select((.actualUsageAmount // 0) > 0 or (.forecastedUsageAmount // 0) > 0) |
+    . + {pct: (if (.limit // 0) > 0 then ((.actualUsageAmount // 0) / .limit * 100) else 0 end)}]
+    | sort_by(-.pct)[] |
+    [.service, (.region // "global"), .freeTierType,
+     .actualUsageAmount, .limit, (.pct * 100 | round / 100),
+     .forecastedUsageAmount, .unit] | @tsv' "$TMP_DIR/free-tier.json" >"$TMP_DIR/free-tier.tsv"
+  if [[ -s "$TMP_DIR/free-tier.tsv" ]]; then
+    printf '%-18s %-14s %-12s %12s %12s %8s %12s %s\n' \
+      "服务" "区域" "类型" "已用" "上限" "使用率" "预计" "单位"
+    while IFS=$'\t' read -r service region type actual limit pct forecast unit; do
+      printf '%-18s %-14s %-12s %12s %12s %7s%% %12s %s\n' \
+        "$service" "$region" "$type" "$actual" "$limit" "$pct" "$forecast" "$unit"
+    done <"$TMP_DIR/free-tier.tsv"
+  else
+    echo "当前未返回已有或预计 Free Tier 用量。"
+  fi
+else
+  echo "Free Tier 无法查询：$(reason "$TMP_DIR/free-tier.err")"
+fi
+
+section "6. AWS Support 订阅判断"
+if aws_try "$TMP_DIR/support.json" "$TMP_DIR/support.err" support describe-severity-levels \
+  --region "$BILLING_REGION" --output json; then
+  echo "检测到可用的高级 AWS Support API。"
+  echo "说明：账户具备支持该 API 的付费支持方案，但该接口不能精确返回具体套餐名称。"
+elif grep -qi 'SubscriptionRequired' "$TMP_DIR/support.err"; then
+  echo "未检测到可使用 Support API 的付费支持订阅（通常为 Basic Support）。"
+elif grep -qi 'AccessDenied\|UnauthorizedOperation' "$TMP_DIR/support.err"; then
+  echo "Support 计划未知：当前身份缺少 support:DescribeSeverityLevels 权限。"
+else
+  echo "Support 计划未知：$(reason "$TMP_DIR/support.err")"
+fi
+
+section "完成"
+cat <<'EOF'
+说明：
+- “付费用户”按本月是否产生正向账单判断，不是 AWS 官方会员状态。
+- Credit 的“预计剩余”可能包含尚未最终出账的本月用量，因此比“当前剩余”更接近实时结果。
+- Cost Explorer 与 Billing 数据可能存在延迟，不能替代最终账单。
+- 建议使用只读 IAM Role 运行，不要使用 Root Access Key。
+EOF
