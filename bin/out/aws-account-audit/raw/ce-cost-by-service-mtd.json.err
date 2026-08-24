@@ -1,4 +1,0 @@
-Traceback (most recent call last):
-  File "PyInstaller/hooks/rthooks/pyi_rth_pkgutil.py", line 0, in <module>
-KeyboardInterrupt
-[PYI-3684658:ERROR] Failed to execute script 'pyi_rth_pkgutil' due to unhandled exception!
