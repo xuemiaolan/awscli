@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Interactive Amazon Bedrock quota viewer.
+# Usage: ./bedrock-quota.sh [region] [aws-profile]
+
+REGION="${1:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}"
+PROFILE="${2:-${AWS_PROFILE:-}}"
+
+die() {
+  printf '错误: %s\n' "$*" >&2
+  exit 1
+}
+
+command -v aws >/dev/null 2>&1 || die "未找到 aws，请先安装并配置 AWS CLI v2"
+command -v jq  >/dev/null 2>&1 || die "未找到 jq，请先安装 jq"
+
+if [[ -z "$REGION" ]]; then
+  REGION="$(aws configure get region 2>/dev/null || true)"
+fi
+[[ -n "$REGION" ]] || die "未配置区域。运行：aws configure set region us-east-1"
+
+AWS_ARGS=(--region "$REGION" --no-cli-pager)
+if [[ -n "$PROFILE" ]]; then
+  AWS_ARGS+=(--profile "$PROFILE")
+fi
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf -- "$tmp_dir"' EXIT
+quota_file="$tmp_dir/quotas.json"
+default_file="$tmp_dir/default-quotas.json"
+merged_file="$tmp_dir/merged-quotas.json"
+model_file="$tmp_dir/models.json"
+
+printf '正在读取 %s 区域的 Bedrock quota...\n' "$REGION"
+
+aws service-quotas list-service-quotas \
+  --service-code bedrock \
+  --quota-applied-at-level ALL \
+  "${AWS_ARGS[@]}" \
+  --output json >"$quota_file" || die "读取 Bedrock quota 失败"
+
+aws service-quotas list-aws-default-service-quotas \
+  --service-code bedrock \
+  "${AWS_ARGS[@]}" \
+  --output json >"$default_file" || die "读取 Bedrock AWS 默认 quota 失败"
+
+# 按 QuotaCode 合并账户实际额度和 AWS 默认额度。
+jq -n \
+  --slurpfile applied "$quota_file" \
+  --slurpfile defaults "$default_file" '
+    ($applied[0].Quotas // []) as $a
+    | ($defaults[0].Quotas // []) as $d
+    | ($a | map({key: .QuotaCode, value: .}) | from_entries) as $am
+    | ($d | map({key: .QuotaCode, value: .}) | from_entries) as $dm
+    | {
+        Quotas: [
+          (($am | keys_unsorted) + ($dm | keys_unsorted) | unique)[] as $code
+          | ($am[$code] // {}) as $account
+          | ($dm[$code] // {}) as $default
+          | ($default + $account + {
+              QuotaCode: $code,
+              Value: ($account.Value // 0),
+              DefaultValue: ($default.Value // null)
+            })
+        ]
+      }
+  ' >"$merged_file"
+
+positive_count="$(jq '[.Quotas[]? | select((.Value // 0) > 0)] | length' "$merged_file")"
+total_count="$(jq '.Quotas | length' "$merged_file")"
+
+# Bedrock 的模型目录用于生成动态菜单，不在脚本中写死模型版本。
+if ! aws bedrock list-foundation-models \
+  "${AWS_ARGS[@]}" \
+  --output json >"$model_file" 2>/dev/null; then
+  printf '{"modelSummaries":[]}' >"$model_file"
+fi
+
+mapfile -t MODELS < <(
+  jq -rn \
+    --slurpfile q "$merged_file" \
+    --slurpfile m "$model_file" '
+      [$q[0].Quotas[]? | .QuotaName | ascii_downcase] as $names
+      | [$m[0].modelSummaries[]?.modelName
+          | select(. != null and . != "")
+          | . as $model
+          | select(any($names[]; contains($model | ascii_downcase)))]
+      | unique_by(ascii_downcase)
+      | sort_by(ascii_downcase)
+      | .[]
+    '
+)
+
+manual_index=$((${#MODELS[@]} + 1))
+exit_index=$((manual_index + 1))
+result="$tmp_dir/result.tsv"
+
+show_quota() {
+  local keyword="$1"
+  local title="$2"
+  local quota_filter="$3"
+
+  jq -r --arg keyword "$keyword" --arg quota_filter "$quota_filter" '
+    def quota_type:
+      (.QuotaName | ascii_downcase) as $name
+      | if ($name | contains("batch inference")) then "Batch"
+        elif (
+          ($name | contains("bedrock-mantle endpoint")) or
+          ($name | test("tokens per (second|minute|hour|day)")) or
+          ($name | test("requests per (second|minute)")) or
+          ($name | test("invocations per (second|minute)")) or
+          ($name | contains("model invocation")) or
+          ($name | test("concurrent .*?(request|inference|invocation)"))
+        )
+          then "实时"
+        else "其他"
+        end;
+
+    .Quotas[]?
+    | select(
+        $keyword == "" or
+        ((.QuotaName | ascii_downcase) | contains($keyword | ascii_downcase))
+      )
+    | (quota_type) as $type
+    | select(
+        $quota_filter == "withzero" or
+        ($quota_filter == "all" and ((.Value // 0) > 0)) or
+        ($quota_filter == "realtime" and $type == "实时" and ((.Value // 0) > 0)) or
+        ($quota_filter == "batch" and $type == "Batch" and ((.Value // 0) > 0))
+      )
+    | [
+        $type,
+        .QuotaName,
+        (.Value | tostring),
+        (if .DefaultValue == null then "N/A" else (.DefaultValue | tostring) end),
+        (.Unit // "None"),
+        .QuotaCode,
+        (if .Adjustable then "是" else "否" end)
+      ]
+    | @tsv
+  ' "$merged_file" >"$result"
+
+  printf '\n%s：%s\n\n' "$title" \
+    "$(case "$quota_filter" in
+        realtime) printf '在线 API/实时推理非 0 额度' ;;
+        batch) printf 'Batch 批量推理非 0 额度' ;;
+        withzero) printf '全部额度（含 0）与 AWS 默认值' ;;
+        *) printf '全部非 0 额度' ;;
+      esac)"
+
+  if [[ ! -s "$result" ]]; then
+    if [[ "$quota_filter" == "realtime" ]]; then
+      printf '没有找到非 0 在线 API/实时推理额度。仅有 Batch 额度不能用于实时 API 调用。\n'
+    elif [[ "$quota_filter" == "batch" ]]; then
+      printf '没有找到非 0 Batch 批量推理额度。\n'
+    elif [[ "$quota_filter" == "withzero" ]]; then
+      printf '没有找到该模型对应的账户或 AWS 默认 quota。\n'
+    else
+      printf '没有找到匹配且额度大于 0 的 quota。\n'
+    fi
+  else
+    {
+      printf '类型\tQUOTA 名称\t账户额度\tAWS 默认值\t单位\tQUOTA CODE\t可提升\n'
+      cat "$result"
+    } | if command -v column >/dev/null 2>&1; then
+          column -t -s $'\t'
+        else
+          cat
+        fi
+  fi
+}
+
+main_loop=true
+while [[ "$main_loop" == true ]]; do
+  printf '\n============================================================\n'
+  printf 'Amazon Bedrock Quota 查询\n'
+  printf '区域: %s\n' "$REGION"
+  [[ -n "$PROFILE" ]] && printf '配置: %s\n' "$PROFILE"
+  printf 'Quota 总数: %s（账户非 0: %s）\n' "$total_count" "$positive_count"
+  printf '============================================================\n\n'
+  printf '请选择模型：\n'
+  printf '  0) 选择全部模型\n'
+
+  for i in "${!MODELS[@]}"; do
+    printf '  %d) %s\n' "$((i + 1))" "${MODELS[$i]}"
+  done
+
+  printf '  %d) 手动输入模型关键词\n' "$manual_index"
+  printf '  %d) 退出\n' "$exit_index"
+
+  while true; do
+    read -rp "请输入序号: " choice
+    if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 0 && choice <= exit_index)); then
+      break
+    fi
+    printf '请输入 0 到 %d 之间的序号。\n' "$exit_index"
+  done
+
+  if ((choice == exit_index)); then
+    printf '已退出。\n'
+    main_loop=false
+    continue
+  elif ((choice == 0)); then
+    keyword=""
+    title="全部模型"
+  elif ((choice == manual_index)); then
+    read -rp "请输入模型关键词（例如 Sonnet、Nova、Llama）: " keyword
+    if [[ -z "$keyword" ]]; then
+      printf '模型关键词不能为空，返回主菜单。\n'
+      continue
+    fi
+    title="$keyword"
+  else
+    keyword="${MODELS[$((choice - 1))]}"
+    title="$keyword"
+  fi
+
+  while true; do
+    printf '\n%s\n' '------------------------------------------------------------'
+    printf '当前模型: %s\n' "$title"
+    printf '%s\n' '------------------------------------------------------------'
+    printf '  1) 在线 API / 实时推理额度\n'
+    printf '  2) Batch 批量推理额度\n'
+    printf '  3) 全部非 0 额度\n'
+    printf '  4) 全部额度（含 0）与 AWS 默认值\n'
+    printf '  5) 返回模型菜单\n'
+    printf '  6) 退出\n'
+    read -rp "请选择额度类型: " type_choice
+
+    case "$type_choice" in
+      1) show_quota "$keyword" "$title" realtime ;;
+      2) show_quota "$keyword" "$title" batch ;;
+      3) show_quota "$keyword" "$title" all ;;
+      4) show_quota "$keyword" "$title" withzero ;;
+      5) break ;;
+      6)
+        printf '已退出。\n'
+        main_loop=false
+        break
+        ;;
+      *)
+        printf '请输入 1 到 6 之间的序号。\n'
+        continue
+        ;;
+    esac
+
+    printf '\n'
+    read -rp "按 Enter 返回额度类型菜单..." _
+  done
+done
